@@ -40,11 +40,15 @@ export interface PollResult {
 export async function uploadContract(
   file: File,
   parserId?: string,
-  forceReprocess = false
+  forceReprocess = false,
+  recovery?: { signal: AbortSignal; sessionToken: string }
 ): Promise<UploadResponse> {
   const token = getToken();
   if (!token) {
     throw new Error('Not authenticated');
+  }
+  if (recovery && recovery.sessionToken !== token) {
+    throw new Error('登录状态已变化，请重新上传文件。');
   }
 
   const formData = new FormData();
@@ -58,6 +62,7 @@ export async function uploadContract(
 
   const response = await fetch(API_ENDPOINTS.CONTRACTS_UPLOAD, {
     method: 'POST',
+    signal: recovery?.signal,
     headers: {
       Authorization: `Bearer ${token}`,
     },
@@ -150,6 +155,7 @@ export async function pollForResult(
 
     try {
       const status = await getContractStatus(contractId);
+      if (cancelToken.cancelled) throw new Error('Cancelled');
 
       // Reset backoff on successful request
       rateLimitBackoff = 0;
@@ -161,6 +167,7 @@ export async function pollForResult(
         // Retry fetching detail a few times - sometimes data isn't ready immediately
         let detailRetries = 3;
         while (detailRetries > 0) {
+          if (cancelToken.cancelled) throw new Error('Cancelled');
           const detail = await getContractDetail(contractId);
 
           if (detail.json_data) {

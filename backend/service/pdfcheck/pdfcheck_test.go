@@ -3,6 +3,7 @@ package pdfcheck
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"testing"
 )
 
@@ -56,6 +57,22 @@ func TestValidateRejectsHeaderOnlyAndOversizedPDF(t *testing.T) {
 	data := testPDF("sample")
 	if _, err := Validate(data, Options{MaxBytes: int64(len(data) - 1)}); err == nil {
 		t.Fatal("oversized PDF was accepted")
+	}
+}
+
+func TestValidateReadsLegacyEncryptedObjectStream(t *testing.T) {
+	// This synthetic PDF uses 40-bit RC4 with an empty user password.
+	// Both the page tree and page dictionary are in an encrypted object stream.
+	data, err := os.ReadFile("testdata/rc4-object-stream.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := Validate(data, Options{TextSample: "PDF upload compatibility fixture", RequireText: true})
+	if err != nil {
+		t.Fatalf("readable PDF rejected: %v", err)
+	}
+	if info.PageCount != 1 || info.Pages[0].Width != 320 || info.Pages[0].Height != 120 {
+		t.Fatalf("unexpected page geometry: %#v", info.Pages)
 	}
 }
 

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 
 	"github.com/AnTengye/contractdiff/backend/middleware"
@@ -39,11 +40,23 @@ func (h *AIDiffHandler) Create(c *gin.Context) {
 		return
 	}
 	left, right := h.contracts.Get(request.LeftID), h.contracts.Get(request.RightID)
+	tenant := middleware.GetTenant(c)
+	var unavailable []string
+	if left == nil || left.Tenant != tenant {
+		unavailable = append(unavailable, "left")
+	}
+	if right == nil || right.Tenant != tenant {
+		unavailable = append(unavailable, "right")
+	}
+	if len(unavailable) != 0 {
+		slog.Info("AI comparison documents unavailable", "request_id", middleware.GetRequestID(c), "sides", unavailable)
+		c.JSON(http.StatusNotFound, gin.H{
+			"code": "contract_unavailable", "sides": unavailable,
+			"error": "比对文档已失效，请重新上传原件和修改件后再比对。",
+		})
+		return
+	}
 	for _, doc := range []*model.Contract{left, right} {
-		if doc == nil || doc.Tenant != middleware.GetTenant(c) {
-			c.JSON(404, gin.H{"error": "文档不存在"})
-			return
-		}
 		if doc.Status != model.StatusCompleted || doc.JSONData == nil {
 			c.JSON(409, gin.H{"error": "文档解析尚未完成"})
 			return

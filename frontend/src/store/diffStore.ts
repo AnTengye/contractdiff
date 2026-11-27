@@ -20,7 +20,7 @@ export interface DiffState {
   totalDiffs: number;
   comparisonId: string | null;
   error: string | null;
-  aiStatus: 'idle' | 'running' | 'completed' | 'partial' | 'failed';
+  aiStatus: 'idle' | 'running' | 'completed' | 'partial' | 'failed' | 'restoringDocuments' | 'documentsUnavailable';
   aiJob: AIJob | null;
   aiFindings: MappedAIFinding[];
   aiError: string | null;

@@ -1,7 +1,9 @@
 import { contractStore, diffStore, diffActions, pdfActions, pdfStore, uiActions } from '@/store';
+import { POLLING } from '@/constants';
+import { canRestoreUpload, restoreUpload } from '@/features/upload/handlers';
 import { DIFF_ENGINE_VERSION, BUILD_REVISION } from '@/services/diff/textv2/version';
 import type { TextDiffResultV2, ContractData } from '@/services/diff/textv2';
-import { aiDiffAPI, type AIJob } from '@/services/api/aiDiff';
+import { aiDiffAPI, AIContractUnavailableError, type AIJob } from '@/services/api/aiDiff';
 import { mapAIFindings } from '@/services/diff/aiMapping';
 let activeWorker: Worker | null = null;
 let aiController: AbortController | null = null;
@@ -35,19 +37,24 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export async function startAIComparison(visualPages?: {left:number;right:number}): Promise<void> {
+export async function startAIComparison(
+  visualPages?: {left:number;right:number},
+  canRecoverDocuments = true
+): Promise<void> {
   stopAIComparison();
   const run = generation;
   const state = contractStore.getState(), comparison = diffStore.getState();
   const result = comparison.textDiffResult, comparisonId = comparison.comparisonId;
   if (!result || !state.left.contractId || !state.right.contractId || !state.left.data || !state.right.data) return;
+  const documents = { left: state.left.data, right: state.right.data };
   const controller = new AbortController();
   aiController = controller;
   diffActions.setAIStatus('running');
   const current = () => !controller.signal.aborted && run === generation && diffStore.getState().comparisonId === comparisonId;
-  const timeout = setTimeout(()=>controller.abort('timeout'), 225000);
+  let timeout = setTimeout(()=>controller.abort('timeout'), 225000);
+  let restoringDocuments = false;
   try {
-    const options = result.metadata?.options ?? {};
+    const options = result.metadata?.options ?? comparison.context?.options ?? {};
     const candidates = result.changes.filter(c=>c.type !== 'unchanged').slice(0,200).map(c=>({
       before: c.leftStartOffset === undefined ? '' : result.left.fullText.slice(c.leftStartOffset,c.leftEndOffset),
       after: c.rightStartOffset === undefined ? '' : result.right.fullText.slice(c.rightStartOffset,c.rightEndOffset),
@@ -72,11 +79,33 @@ export async function startAIComparison(visualPages?: {left:number;right:number}
       const left = await image('left'), right = await image('right');
       if (!current()) return;
       job = await aiDiffAPI.visual(comparison.aiJob.id,{left,right},controller.signal);
-    } else job = await aiDiffAPI.create({
-      left_id: state.left.contractId, right_id: state.right.contractId,
-      options: { ignore_whitespace: options.ignoreWhitespace !== false, ignore_punctuation: options.ignorePunctuation === true, ignore_headers: options.ignoreHeaders === true },
-      candidates,
-    }, controller.signal);
+    } else {
+      try {
+        job = await aiDiffAPI.create({
+          left_id: state.left.contractId, right_id: state.right.contractId,
+          options: { ignore_whitespace: options.ignoreWhitespace !== false, ignore_punctuation: options.ignorePunctuation === true, ignore_headers: options.ignoreHeaders === true },
+          candidates,
+        }, controller.signal);
+      } catch (error) {
+        if (!(error instanceof AIContractUnavailableError) || !canRecoverDocuments ||
+            !current() || !error.sides.every(side => canRestoreUpload(documents[side]))) throw error;
+
+        restoringDocuments = true;
+        diffActions.setAIStatus('restoringDocuments');
+        clearTimeout(timeout);
+        timeout = setTimeout(() => controller.abort('timeout'), (POLLING.TIMEOUT_MINUTES + 1) * 60_000);
+        const restored = await Promise.all(error.sides.map(async side => {
+          const upload = await restoreUpload(documents[side], controller.signal);
+          return [side, { ...state[side], ...upload }] as const;
+        }));
+        if (current()) {
+          contractStore.setState(Object.fromEntries(restored));
+          // The parser may have produced new text or coordinates for the same files.
+          void runComparisonV3(options);
+        }
+        return;
+      }
+    }
     let fingerprint = '';
     while (current()) {
       const nextFingerprint = JSON.stringify([job.status,job.findings,job.format_status,job.error]);
@@ -91,26 +120,35 @@ export async function startAIComparison(visualPages?: {left:number;right:number}
       job = await aiDiffAPI.get(job.id,controller.signal);
     }
   } catch (error) {
-    if (run === generation && diffStore.getState().comparisonId === comparisonId && (!controller.signal.aborted || controller.signal.reason === 'timeout'))
-      diffActions.setAIStatus('failed', controller.signal.reason === 'timeout' ? 'AI 等待超时，算法结果仍可使用' : error instanceof Error ? error.message : 'AI 服务暂时不可用，算法结果仍可使用');
+    if (run === generation && diffStore.getState().comparisonId === comparisonId &&
+        (!controller.signal.aborted || controller.signal.reason === 'timeout')) {
+      if (error instanceof AIContractUnavailableError) {
+        diffActions.setAIStatus('documentsUnavailable', error.message);
+      } else if (restoringDocuments) {
+        diffActions.setAIStatus('documentsUnavailable', '恢复比对文件失败，请重新上传后再比对。');
+      } else {
+        diffActions.setAIStatus('failed', controller.signal.reason === 'timeout' ? 'AI 等待超时，算法结果仍可使用' : error instanceof Error ? error.message : 'AI 服务暂时不可用，算法结果仍可使用');
+      }
+    }
   } finally {
     clearTimeout(timeout);
+    controller.abort();
     if (aiController === controller) aiController = null;
   }
 }
-export async function runComparisonV3(): Promise<TextDiffResultV2 | null> {
+export async function runComparisonV3(restoredOptions?: Record<string, unknown>): Promise<TextDiffResultV2 | null> {
   cancelComparison();
   const state = contractStore.getState();
   if (!state.left.data || !state.right.data) return null;
   const run = ++generation;
   diffActions.reset();
   diffActions.setComparing(true);
-  const ignoreWhitespace =
-    (document.getElementById('ignore-whitespace') as HTMLInputElement | null)?.checked ?? true;
-  const ignorePunctuation =
-    (document.getElementById('ignore-punctuation') as HTMLInputElement | null)?.checked ?? false;
-  const ignoreHeaders =
-    (document.getElementById('ignore-headers') as HTMLInputElement | null)?.checked ?? false;
+  const ignoreWhitespace = restoredOptions ? restoredOptions.ignoreWhitespace !== false :
+    ((document.getElementById('ignore-whitespace') as HTMLInputElement | null)?.checked ?? true);
+  const ignorePunctuation = restoredOptions ? restoredOptions.ignorePunctuation === true :
+    ((document.getElementById('ignore-punctuation') as HTMLInputElement | null)?.checked ?? false);
+  const ignoreHeaders = restoredOptions ? restoredOptions.ignoreHeaders === true :
+    ((document.getElementById('ignore-headers') as HTMLInputElement | null)?.checked ?? false);
   diffActions.setContext({
     engineVersion: DIFF_ENGINE_VERSION,
     buildRevision: BUILD_REVISION,
@@ -171,7 +209,7 @@ export async function runComparisonV3(): Promise<TextDiffResultV2 | null> {
     if (!result || run !== generation) return null;
     diffActions.setTextDiffResult(result);
     uiActions.showResults();
-    void startAIComparison();
+    void startAIComparison(undefined, !restoredOptions);
     return result;
   } catch (error) {
     if (run === generation)

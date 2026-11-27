@@ -1,9 +1,32 @@
 // Upload feature - event handlers
 import { contractActions, contractStore } from '@/store';
 import { uploadContract, pollForResult, invalidateCache } from '@/services/api';
-import type { FileType, CancelToken } from '@/types';
+import type { FileType, CancelToken, ContractData } from '@/types';
+import { getToken } from '@/utils/auth';
 
 let docxUploadAvailable = true;
+const uploadedSources = new WeakMap<ContractData, { file: File; parserId?: string; sessionToken: string }>();
+
+export function canRestoreUpload(data: ContractData): boolean {
+  const source = uploadedSources.get(data);
+  return source !== undefined && source.sessionToken === getToken();
+}
+
+export async function restoreUpload(data: ContractData, signal: AbortSignal) {
+  const source = uploadedSources.get(data);
+  if (!source || source.sessionToken !== getToken()) {
+    throw new Error('请重新上传比对文件。');
+  }
+  const upload = await uploadContract(source.file, source.parserId, false, { signal, sessionToken: source.sessionToken });
+  const result = await pollForResult(upload.id, {
+    get cancelled() { return signal.aborted || source.sessionToken !== getToken(); },
+  });
+  if (source.sessionToken !== getToken()) {
+    throw new Error('登录状态已变化，请重新上传文件。');
+  }
+  uploadedSources.set(result.data, source);
+  return { ...result, contractId: upload.id, isCached: Boolean(upload.is_duplicate) };
+}
 
 export function setDocxUploadAvailable(available: boolean): void {
   docxUploadAvailable = available;
@@ -51,6 +74,7 @@ export async function handleFileUpload(
     const parserId = parserSelector?.value || undefined;
 
     // Upload file
+    const sessionToken = getToken();
     const uploadResult = await uploadContract(file, parserId, forceReprocess);
 
     assertCurrentUpload();
@@ -103,6 +127,9 @@ export async function handleFileUpload(
     assertCurrentUpload();
 
     // Success - update store
+    if (sessionToken && sessionToken === getToken()) {
+      uploadedSources.set(result.data, { file, parserId, sessionToken });
+    }
     contractActions.setData(
       side,
       result.data,

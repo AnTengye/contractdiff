@@ -41,14 +41,33 @@ type box struct {
 	x0, y0, x1, y1 float64
 }
 
+type validationError struct {
+	error
+	stage string
+}
+
+func (e validationError) Unwrap() error { return e.error }
+
+// FailureStage returns a diagnostic label without including document data.
+func FailureStage(err error) string {
+	if failure, ok := err.(validationError); ok {
+		return failure.stage
+	}
+	return "unknown"
+}
+
 // Validate checks both the PDF envelope and the readable page structure.
 // A header-only check is intentionally insufficient for parser and preview
 // inputs because it accepts HTML/error bodies renamed to .pdf.
 func Validate(data []byte, options Options) (info Info, err error) {
+	stage := "envelope"
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			info = Info{}
 			err = fmt.Errorf("PDF structure is unreadable: %v", recovered)
+		}
+		if err != nil {
+			err = validationError{error: err, stage: stage}
 		}
 	}()
 	if len(data) == 0 {
@@ -67,6 +86,7 @@ func Validate(data []byte, options Options) (info Info, err error) {
 
 	sum := sha256.Sum256(data)
 	info = Info{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))}
+	stage = "structure"
 	reader, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return Info{}, fmt.Errorf("PDF structure is unreadable: %w", err)
@@ -78,6 +98,7 @@ func Validate(data []byte, options Options) (info Info, err error) {
 
 	var text strings.Builder
 	for pageIndex := 1; pageIndex <= info.PageCount; pageIndex++ {
+		stage = "page_geometry"
 		page := reader.Page(pageIndex)
 		if page.V.IsNull() {
 			return Info{}, fmt.Errorf("PDF page %d is unreadable", pageIndex)
@@ -88,12 +109,14 @@ func Validate(data []byte, options Options) (info Info, err error) {
 		}
 		info.Pages = append(info.Pages, pageInfo)
 
+		stage = "page_content"
 		pageText, contentErr := page.GetPlainText(nil)
 		if contentErr != nil {
 			return Info{}, fmt.Errorf("PDF page %d content is unreadable: %w", pageIndex, contentErr)
 		}
 		text.WriteString(pageText)
 	}
+	stage = "text_layer"
 	info.Text = strings.TrimSpace(text.String())
 	info.TextChars = len([]rune(info.Text))
 	if options.RequireText && info.TextChars == 0 {

@@ -54,7 +54,16 @@ export class AIReviewPanel {
     const format = state.aiFindings.length-text;
     const pending = state.aiFindings.filter(f=>[f.left,f.right].some(s=>s.location.status === 'ambiguous' || s.location.status === 'unresolved')).length;
     const selected = state.aiFindings[state.currentDiffIndex-state.stats.total];
-    const status = state.aiStatus === 'running' ? 'Luna medium 识别中，可先查看算法结果' : state.aiStatus === 'failed' ? 'AI 暂不可用' : state.aiStatus === 'partial' ? 'AI 部分完成' : state.aiStatus === 'completed' ? 'AI 识别完成' : '等待 AI 识别';
+    const waiting = state.aiStatus === 'running' || state.aiStatus === 'restoringDocuments';
+    const status = {
+      idle: '等待 AI 识别',
+      running: 'Luna medium 识别中，可先查看算法结果',
+      completed: 'AI 识别完成',
+      partial: 'AI 部分完成',
+      failed: 'AI 暂不可用',
+      restoringDocuments: '正在重新解析已选文件',
+      documentsUnavailable: '比对文档已失效',
+    }[state.aiStatus];
     const reviewed = state.aiJob?.visual_pages?.map(p=>`原件 ${p.left+1} / 修改件 ${p.right+1} 页`).join('、');
     const formatStatus = (state.aiJob?.format_status === 'completed' ? '已复核可唯一对应的 Word 段落的字符样式；其余格式与版式可进一步视觉复核。' : '整份文档的格式尚未完整复核。')+(reviewed?` 已视觉复核：${reviewed}。`:'');
     const previousScroll = this.host.querySelector('.ai-result-list')?.scrollTop ?? 0;
@@ -65,7 +74,7 @@ export class AIReviewPanel {
     this.host.innerHTML = `
       <div class="ai-review-heading"><div><strong>AI 识别</strong> <span class="ai-state" role="status" aria-live="polite">${escapeHtml(status)}</span></div>
         <div class="ai-review-actions"><button class="btn btn-ghost btn-sm" data-action="algorithm" aria-pressed="${!selected}">算法结果 ${state.stats.total}</button>
-        <button class="btn btn-ghost btn-sm" data-action="${state.aiStatus === 'running'?'stop':'retry'}">${state.aiStatus === 'running'?'停止等待':'重试 AI'}</button></div></div>
+        <button class="btn btn-ghost btn-sm" data-action="${waiting?'stop':'retry'}">${waiting?'停止等待':'重试 AI'}</button></div></div>
       <p class="ai-counts">文字 ${text} · 格式 ${format}${pending ? ` · 待确认 ${pending}` : ''}<span>算法与 AI 分别计数，AI 结果不覆盖算法结果</span></p>
       ${state.aiError ? `<p class="ai-notice" role="status">${escapeHtml(state.aiError)}</p>` : ''}
       <p class="ai-muted">${formatStatus}</p>
@@ -77,7 +86,7 @@ export class AIReviewPanel {
       <div class="visual-review-controls"><span>视觉复核对应页面</span>${(['left','right'] as const).map(side=>{
         const doc = side === 'left'?pdfStore.getState().leftDoc:pdfStore.getState().rightDoc;
         return `<label>${side === 'left'?'原件':'修改件'} <select id="visual-page-${side}" aria-label="视觉复核${side === 'left'?'原件':'修改件'}页码">${Array.from({length:doc?.numPages ?? 0},(_,i)=>`<option value="${i}"${pages[side]===i?' selected':''}>第 ${i+1} 页</option>`).join('')}</select></label>`;
-      }).join('')}<button class="btn btn-ghost btn-sm" data-action="visual"${!state.aiJob || state.aiStatus==='running' || !pdfStore.getState().leftDoc || !pdfStore.getState().rightDoc?' disabled':''}>复核这两页格式</button><span>仅判断选定页可对应条款的样式</span></div>`;
+      }).join('')}<button class="btn btn-ghost btn-sm" data-action="visual"${!state.aiJob || waiting || !pdfStore.getState().leftDoc || !pdfStore.getState().rightDoc?' disabled':''}>复核这两页格式</button><span>仅判断选定页可对应条款的样式</span></div>`;
     const list = this.host.querySelector('.ai-result-list');
     if (list) {
       list.scrollTop = previousScroll;

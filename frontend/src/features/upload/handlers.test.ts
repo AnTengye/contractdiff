@@ -19,6 +19,7 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.stubGlobal('document', { getElementById: () => null });
+  vi.stubGlobal('localStorage', { getItem: () => 'test-session' });
   apiMocks.pollForResult.mockResolvedValue({
     data: { paragraphs: [{ text: 'current result' }] },
     pdfUrl: '/current.pdf',

@@ -44,6 +44,12 @@ export interface AIRequest {
   candidates: Array<{ before: string; after: string }>;
 }
 
+export class AIContractUnavailableError extends Error {
+  constructor(message: string, readonly sides: Array<'left' | 'right'>) {
+    super(message);
+  }
+}
+
 async function request(path: string, signal: AbortSignal, body?: unknown): Promise<AIJob> {
   const token = getToken();
   if (!token) throw new Error('登录已失效，算法结果仍可使用');
@@ -54,7 +60,14 @@ async function request(path: string, signal: AbortSignal, body?: unknown): Promi
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const value = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(value?.error ?? 'AI 服务暂时不可用，算法结果仍可使用');
+  if (!response.ok) {
+    const message = value?.error ?? 'AI 服务暂时不可用，算法结果仍可使用';
+    if (response.status === 404 && value?.code === 'contract_unavailable' && Array.isArray(value.sides)) {
+      const sides = (['left', 'right'] as const).filter(side => value.sides.includes(side));
+      if (sides.length > 0) throw new AIContractUnavailableError(message, sides);
+    }
+    throw new Error(message);
+  }
   if (!value || !Array.isArray(value.findings) || !value.documents?.left || !value.documents?.right)
     throw new Error('AI 响应不可读取，算法结果仍可使用');
   return value as AIJob;

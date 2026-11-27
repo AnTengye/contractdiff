@@ -181,6 +181,11 @@ func (h *ContractHandler) Upload(c *gin.Context) {
 	if originalFormat == "pdf" {
 		inputPDFInfo, err = pdfcheck.Validate(fileBytes, pdfcheck.Options{MaxBytes: fileLimit})
 		if err != nil {
+			slog.Warn("PDF upload rejected by validation",
+				"request_id", requestID,
+				"stage", pdfcheck.FailureStage(err),
+				"size", len(fileBytes),
+				"parser_type", parserTypeStr)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid PDF: " + err.Error()})
 			return
 		}

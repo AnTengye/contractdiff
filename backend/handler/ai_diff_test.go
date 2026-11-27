@@ -2,7 +2,9 @@ package handler
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/AnTengye/contractdiff/backend/config"
@@ -31,12 +33,14 @@ func TestAIDiffTenantAndAvailability(t *testing.T) {
 	for _, test := range []struct {
 		body   string
 		status int
+		sides  string
 	}{
-		{`{"left_id":"ai-owned","right_id":"ai-other"}`, 404},
-		{`{"left_id":"ai-owned","right_id":"missing"}`, 404},
-		{`{"left_id":"ai-owned","right_id":"ai-pending"}`, 409},
-		{`{"left_id":"ai-owned","right_id":"ai-owned"}`, 503},
-		{`{}`, 400},
+		{`{"left_id":"ai-owned","right_id":"ai-other"}`, 404, "right"},
+		{`{"left_id":"ai-owned","right_id":"missing"}`, 404, "right"},
+		{`{"left_id":"missing","right_id":"also-missing"}`, 404, "left,right"},
+		{`{"left_id":"ai-owned","right_id":"ai-pending"}`, 409, ""},
+		{`{"left_id":"ai-owned","right_id":"ai-owned"}`, 503, ""},
+		{`{}`, 400, ""},
 	} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/ai-diff", bytes.NewBufferString(test.body))
@@ -44,6 +48,16 @@ func TestAIDiffTenantAndAvailability(t *testing.T) {
 		router.ServeHTTP(w, req)
 		if w.Code != test.status {
 			t.Fatalf("%s: status %d %s", test.body, w.Code, w.Body.String())
+		}
+		if test.sides != "" {
+			var result struct {
+				Code  string   `json:"code"`
+				Sides []string `json:"sides"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil ||
+				result.Code != "contract_unavailable" || strings.Join(result.Sides, ",") != test.sides {
+				t.Fatalf("unexpected unavailable document response: %s", w.Body.String())
+			}
 		}
 	}
 	w := httptest.NewRecorder()
