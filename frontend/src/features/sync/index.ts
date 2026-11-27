@@ -1,2 +1,10 @@
 // Re-export sync feature
-export { setupSyncScroll, toggleSyncScroll, isSyncScrollEnabled } from './scrollSync';
+export {
+  setupSyncScroll,
+  setupSyncScrollControl,
+  setSyncScrollEnabled,
+  toggleSyncScroll,
+  isSyncScrollEnabled,
+  suppressSyncScroll,
+  clearSyncScrollSuppression,
+} from './scrollSync';

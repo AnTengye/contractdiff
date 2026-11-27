@@ -2,6 +2,7 @@
 // Renders aligned document changes with shared navigation IDs.
 
 import { diffStore, type DiffState } from '@/store';
+import { suppressSyncScroll } from '@/features/sync';
 import { escapeHtml } from '@/utils/html';
 import { getRequiredElement } from '@/utils/dom';
 import type { RenderSegment } from '@/services/diff/textv2';
@@ -131,6 +132,7 @@ export class DiffPaneV3 {
       if (currentDiffElement) {
         const bounds = currentDiffElement.getBoundingClientRect();
         const pane = this.container.getBoundingClientRect();
+        suppressSyncScroll();
         this.container.scrollTo({
           top:
             this.container.scrollTop +

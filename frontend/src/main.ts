@@ -5,7 +5,7 @@ import { diffStore } from '@/store';
 import { cancelComparison } from '@/features/comparison/comparisonV3';
 import { runComparisonV3 } from '@/features/comparison';
 import { AIReviewPanel } from '@/features/comparison/AIReviewPanel';
-import { setupSyncScroll } from '@/features/sync';
+import { setupSyncScroll, setupSyncScrollControl } from '@/features/sync';
 import { DiffNavigation } from '@/features/navigation/diffNavigation';
 import { contractStore, selectCanCompare, uiStore } from '@/store';
 import { getCurrentUser, getParsers } from '@/services/api';
@@ -150,6 +150,12 @@ async function init(): Promise<void> {
     if (pdfSection) toggle(pdfSection, state.showPdfSection);
     if (diffSection) toggle(diffSection, state.showDiffSection);
   });
+
+  // Setup sync scroll toggle
+  const syncScrollToggle = getElementById<HTMLInputElement>('sync-scroll-toggle');
+  if (syncScrollToggle) {
+    setupSyncScrollControl(syncScrollToggle);
+  }
 
   // Setup synchronized scrolling for diff panes
   const diffLeft = getElementById('diff-left');

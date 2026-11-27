@@ -1271,3 +1271,35 @@ body {
 .feedback-picking .pdf-page-wrapper {cursor:crosshair;touch-action:none;user-select:none}
 .feedback-selection {fill:rgba(129,140,248,.15);stroke:#818cf8;stroke-width:2;pointer-events:none}
 .comparison-error {color:#fca5a5}
+.sync-scroll-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.2);
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  cursor: pointer;
+  user-select: none;
+  transition: var(--transition);
+}
+.sync-scroll-control:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  border-color: var(--text-secondary);
+}
+.sync-scroll-control:has(input:checked) {
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(129, 140, 248, 0.55);
+  color: var(--text-primary);
+}
+.sync-scroll-control input {
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+.sync-scroll-control:has(input:focus-visible) {
+  outline: 2px solid #a5b4fc;
+  outline-offset: 2px;
+}

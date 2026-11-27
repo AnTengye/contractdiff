@@ -6,8 +6,6 @@ import {
   contractStore,
   diffStore,
   diffActions,
-  uiStore,
-  uiActions,
 } from '@/store';
 import { loadPdfDocument, LazyPdfRenderer } from '@/services/document/pdf';
 import {
@@ -17,6 +15,7 @@ import {
   clearHighlights,
 } from '@/services/document/pdfHighlight';
 import { cancelComparison } from '@/features/comparison/comparisonV3';
+import { suppressSyncScroll } from '@/features/sync';
 import { displaySegments } from '@/services/diff/display';
 import { getRequiredElement, hide, show } from '@/utils/dom';
 
@@ -39,7 +38,6 @@ export class PdfViewerV2 {
     this.side = side;
     this.elements = this.initElements();
     this.subscribeToStore();
-    this.initScrollListener();
   }
 
   private initElements() {
@@ -149,12 +147,14 @@ export class PdfViewerV2 {
         if (page) {
           const bounds = page.getBoundingClientRect();
           const container = this.elements.container;
+          suppressSyncScroll();
           container.scrollTop += bounds.top - container.getBoundingClientRect().top;
         }
         await this.renderDiffHighlights(newIndex);
       } else {
         await this.renderDiffHighlights(newIndex);
       }
+      suppressSyncScroll();
       scrollToHighlight(this.side, newIndex);
     } else {
       await this.renderDiffHighlights(newIndex);
@@ -242,51 +242,10 @@ export class PdfViewerV2 {
     }
   }
 
-  private initScrollListener(): void {
-    this.elements.container.addEventListener('scroll', this.handleScroll);
-  }
-
-  private handleScroll = () => {
-    const { syncScrollEnabled, isSyncing } = uiStore.getState();
-    if (!syncScrollEnabled || isSyncing) return;
-
-    const myContainer = this.elements.container;
-    const otherSide = this.side === 'left' ? 'right' : 'left';
-    const otherContainer = document.getElementById(`pdf-viewer-${otherSide}`);
-
-    if (!otherContainer) return;
-
-    // Set syncing flag to prevent circular updates
-    uiActions.setIsSyncing(true);
-
-    // Calculate percentage
-    const maxScroll = myContainer.scrollHeight - myContainer.clientHeight;
-    if (maxScroll <= 0) {
-      uiActions.setIsSyncing(false);
-      return;
-    }
-
-    const percentage = myContainer.scrollTop / maxScroll;
-
-    // Apply to other container
-    const otherMaxScroll = otherContainer.scrollHeight - otherContainer.clientHeight;
-    if (otherMaxScroll > 0) {
-      otherContainer.scrollTop = percentage * otherMaxScroll;
-    }
-
-    // Release lock after a short delay
-    setTimeout(() => {
-      uiActions.setIsSyncing(false);
-    }, 50);
-  };
-
   destroy(): void {
     this.loadGeneration++;
     this.lazy?.destroy();
     this.unsubscribeContract?.();
-    if (this.elements.container) {
-      this.elements.container.removeEventListener('scroll', this.handleScroll);
-    }
     if (this.unsubscribe) {
       this.unsubscribe();
     }

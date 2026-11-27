@@ -18,6 +18,8 @@ export const ZOOM = {
 
 export const SYNC_SCROLL = {
   DEBOUNCE_MS: 50,
+  PROGRAMMATIC_SUPPRESS_MS: 600,
+  STORAGE_KEY: 'contractdiff_sync_scroll',
 } as const;
 
 export const FILE_EXTENSIONS = {

@@ -1,4 +1,5 @@
 // UI store - manages UI state
+import { SYNC_SCROLL } from '@/constants';
 import { Store } from './Store';
 
 type SyncScrollMode = 'percentage' | 'anchor';
@@ -12,16 +13,50 @@ interface UiState {
   showStatsSection: boolean;
 }
 
-const initialState: UiState = {
-  syncScrollEnabled: true,
-  syncScrollMode: 'percentage',
-  isSyncing: false,
-  showPdfSection: false,
-  showDiffSection: false,
-  showStatsSection: false,
-};
+function getBrowserStorage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage !== null ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
 
-export const uiStore = new Store(initialState);
+export function readSyncScrollPreference(): boolean {
+  const storage = getBrowserStorage();
+  if (!storage || typeof storage.getItem !== 'function') {
+    return false;
+  }
+  try {
+    return storage.getItem(SYNC_SCROLL.STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writeSyncScrollPreference(enabled: boolean): void {
+  const storage = getBrowserStorage();
+  if (!storage || typeof storage.setItem !== 'function') {
+    return;
+  }
+  try {
+    storage.setItem(SYNC_SCROLL.STORAGE_KEY, String(enabled));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function createInitialState(): UiState {
+  return {
+    syncScrollEnabled: readSyncScrollPreference(),
+    syncScrollMode: 'percentage',
+    isSyncing: false,
+    showPdfSection: false,
+    showDiffSection: false,
+    showStatsSection: false,
+  };
+}
+
+export const uiStore = new Store(createInitialState());
 
 // Selectors
 export const selectSyncScrollEnabled = (state: UiState) => state.syncScrollEnabled;
@@ -29,8 +64,19 @@ export const selectSyncScrollMode = (state: UiState) => state.syncScrollMode;
 
 // Actions
 export const uiActions = {
+  setSyncScrollEnabled(enabled: boolean, options: { persist?: boolean } = {}) {
+    if (options.persist !== false) {
+      writeSyncScrollPreference(enabled);
+    }
+    uiStore.setState(
+      enabled
+        ? { syncScrollEnabled: true }
+        : { syncScrollEnabled: false, isSyncing: false }
+    );
+  },
+
   toggleSyncScroll() {
-    uiStore.setState(state => ({ syncScrollEnabled: !state.syncScrollEnabled }));
+    this.setSyncScrollEnabled(!uiStore.getState().syncScrollEnabled);
   },
 
   setSyncScrollMode(mode: SyncScrollMode) {
@@ -58,7 +104,7 @@ export const uiActions = {
   },
 
   reset() {
-    uiStore.reset(initialState);
+    uiStore.reset(createInitialState());
   },
 };
 
