@@ -36,6 +36,7 @@ type ContractHandler struct {
 	timingConfig   *config.TimingConfig
 	timingAlerter  timing.Alerter
 	parseSlots     chan struct{}
+	pdfRepairer    pdfcheck.Repairer
 }
 
 func NewContractHandler(
@@ -45,6 +46,12 @@ func NewContractHandler(
 	timingCfg *config.TimingConfig,
 	timingAlerter timing.Alerter,
 ) *ContractHandler {
+	repairer := pdfcheck.NewQPDFRepairer("", 20*time.Second, 4)
+	if repairer.Available() {
+		slog.Info("PDF auto-repair initialized", "qpdf_path", repairer.BinaryPath())
+	} else {
+		slog.Warn("qpdf binary not found; malformed PDF auto-repair is disabled")
+	}
 	return &ContractHandler{
 		minioService:   minioSvc,
 		parserRegistry: parserRegistry,
@@ -54,6 +61,7 @@ func NewContractHandler(
 		timingConfig:   timingCfg,
 		timingAlerter:  timingAlerter,
 		parseSlots:     make(chan struct{}, 4),
+		pdfRepairer:    repairer,
 	}
 }
 
@@ -177,21 +185,7 @@ func (h *ContractHandler) Upload(c *gin.Context) {
 		return
 	}
 
-	var inputPDFInfo pdfcheck.Info
-	if originalFormat == "pdf" {
-		inputPDFInfo, err = pdfcheck.Validate(fileBytes, pdfcheck.Options{MaxBytes: fileLimit})
-		if err != nil {
-			slog.Warn("PDF upload rejected by validation",
-				"request_id", requestID,
-				"stage", pdfcheck.FailureStage(err),
-				"size", len(fileBytes),
-				"parser_type", parserTypeStr)
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid PDF: " + err.Error()})
-			return
-		}
-	}
-
-	// Calculate SHA256 hash
+	// Calculate SHA256 hash of raw upload bytes for deduplication
 	hash := sha256.Sum256(fileBytes)
 	fileHash := hex.EncodeToString(hash[:])
 	fileSize := int64(len(fileBytes))
@@ -248,6 +242,32 @@ func (h *ContractHandler) Upload(c *gin.Context) {
 		return
 	}
 
+	var canonicalPDF pdfcheck.CanonicalResult
+	if originalFormat == "pdf" {
+		canonicalPDF, err = pdfcheck.PrepareCanonical(c.Request.Context(), fileBytes, pdfcheck.Options{MaxBytes: fileLimit}, h.pdfRepairer)
+		if err != nil {
+			slog.Warn("PDF upload rejected by validation",
+				"request_id", requestID,
+				"stage", pdfcheck.FailureStage(err),
+				"code", pdfcheck.FailureCode(err),
+				"size", len(fileBytes),
+				"parser_type", parserTypeStr,
+				"error", err)
+			c.JSON(http.StatusBadRequest, gin.H{"error": pdfcheck.UserMessage(err)})
+			return
+		}
+		if canonicalPDF.Repaired {
+			slog.Info("PDF normalized by auto-repair",
+				"request_id", requestID,
+				"raw_size", len(fileBytes),
+				"canonical_size", len(canonicalPDF.Data),
+				"repair_duration_ms", canonicalPDF.RepairMs,
+				"qpdf_exit_code", canonicalPDF.ExitCode,
+				"warnings", canonicalPDF.Warnings,
+			)
+		}
+	}
+
 	// File is unique - proceed with upload
 	// Create a reader from the bytes we already read
 	fileReader := bytes.NewReader(fileBytes)
@@ -266,7 +286,7 @@ func (h *ContractHandler) Upload(c *gin.Context) {
 		"file_hash", fileHash,
 	)
 
-	// Upload to MINIO using the bytes we already read
+	// Upload original file to MINIO using the bytes we already read
 	err = h.minioService.UploadFile(c.Request.Context(), objectName, fileReader, fileSize, contentType)
 	if err != nil {
 		slog.Error("failed to upload file to MINIO",
@@ -278,7 +298,7 @@ func (h *ContractHandler) Upload(c *gin.Context) {
 		return
 	}
 
-	// Get presigned URL for parser
+	// Get presigned URL for parser / audit
 	fileURL, err := h.minioService.GetPresignedURL(c.Request.Context(), objectName)
 	if err != nil {
 		slog.Error("failed to generate presigned URL",
@@ -288,6 +308,42 @@ func (h *ContractHandler) Upload(c *gin.Context) {
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate URL: " + err.Error()})
 		return
+	}
+
+	var pdfObjectKey, pdfURL string
+	if originalFormat == "pdf" {
+		if !canonicalPDF.Repaired {
+			pdfObjectKey = objectName
+			pdfURL = fileURL
+		} else {
+			pdfObjectKey = tenant + "/" + contractID + "/canonical.pdf"
+			err = h.minioService.UploadFile(
+				c.Request.Context(),
+				pdfObjectKey,
+				bytes.NewReader(canonicalPDF.Data),
+				int64(len(canonicalPDF.Data)),
+				"application/pdf",
+			)
+			if err != nil {
+				slog.Error("failed to upload canonical PDF to MINIO",
+					"request_id", requestID,
+					"contract_id", contractID,
+					"error", err,
+				)
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to upload normalized PDF: " + err.Error()})
+				return
+			}
+			pdfURL, err = h.minioService.GetPresignedURL(c.Request.Context(), pdfObjectKey)
+			if err != nil {
+				slog.Error("failed to generate canonical PDF URL",
+					"request_id", requestID,
+					"contract_id", contractID,
+					"error", err,
+				)
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate PDF URL: " + err.Error()})
+				return
+			}
+		}
 	}
 
 	// Create contract record with new fields
@@ -314,11 +370,12 @@ func (h *ContractHandler) Upload(c *gin.Context) {
 		UpdatedAt:            time.Now(),
 	}
 	if originalFormat == "pdf" {
-		contract.PDFURL = fileURL
-		contract.PDFHash = inputPDFInfo.SHA256
-		contract.PDFObjectKey = objectName
-		contract.Metadata.PageCount = inputPDFInfo.PageCount
-		contract.Metadata.PDFPages = toModelPDFPages(inputPDFInfo)
+		contract.PDFURL = pdfURL
+		contract.PDFHash = canonicalPDF.Info.SHA256
+		contract.PDFObjectKey = pdfObjectKey
+		contract.Metadata.PageCount = canonicalPDF.Info.PageCount
+		contract.Metadata.PDFPages = toModelPDFPages(canonicalPDF.Info)
+		contract.Metadata.PDFRepaired = canonicalPDF.Repaired
 		contract.ResultSignature = parser.ResultSignature(contract.PDFHash, processingSignature)
 	}
 	h.store.Save(contract)
@@ -1029,6 +1086,9 @@ func attachCanonicalPDFMetadata(data map[string]interface{}, contract *model.Con
 	metadata["processing_signature"] = contract.ProcessingSignature
 	metadata["result_signature"] = contract.ResultSignature
 	metadata["page_count"] = len(contract.Metadata.PDFPages)
+	if contract.Metadata.PDFRepaired {
+		metadata["pdf_repaired"] = true
+	}
 	metadata["pdf_pages"] = make([]interface{}, 0, len(contract.Metadata.PDFPages))
 	for _, page := range contract.Metadata.PDFPages {
 		metadata["pdf_pages"] = append(metadata["pdf_pages"].([]interface{}), map[string]interface{}{

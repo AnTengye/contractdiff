@@ -64,6 +64,7 @@ type Contract struct {
 type ContractMetadata struct {
 	PageCount          int               `json:"page_count,omitempty"`
 	PDFPages           []PDFPageMetadata `json:"pdf_pages,omitempty"`
+	PDFRepaired        bool              `json:"pdf_repaired,omitempty"`
 	ProcessingDuration int64             `json:"processing_duration_ms,omitempty"` // milliseconds
 	ConvertedFromDOCX  bool              `json:"converted_from_docx"`
 	ConversionDuration int64             `json:"conversion_duration_ms,omitempty"`

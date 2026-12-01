@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -13,6 +14,15 @@ import (
 )
 
 const DefaultMaxBytes int64 = 50 << 20
+
+const (
+	CodeEmpty            = "empty"
+	CodeTooLarge         = "too_large"
+	CodeNotPDF           = "not_pdf"
+	CodePasswordRequired = "password_required"
+	CodeUnreadable       = "unreadable"
+	CodeRepairFailed     = "repair_failed"
+)
 
 type Options struct {
 	MaxBytes    int64
@@ -44,16 +54,45 @@ type box struct {
 type validationError struct {
 	error
 	stage string
+	code  string
 }
 
 func (e validationError) Unwrap() error { return e.error }
 
 // FailureStage returns a diagnostic label without including document data.
 func FailureStage(err error) string {
-	if failure, ok := err.(validationError); ok {
+	var failure validationError
+	if errors.As(err, &failure) && failure.stage != "" {
 		return failure.stage
 	}
 	return "unknown"
+}
+
+// FailureCode returns a machine-readable classification for a validation failure.
+func FailureCode(err error) string {
+	var failure validationError
+	if errors.As(err, &failure) && failure.code != "" {
+		return failure.code
+	}
+	return "unknown"
+}
+
+// UserMessage returns a user-facing Simplified Chinese error message without leaking low-level parser internals.
+func UserMessage(err error) string {
+	switch FailureCode(err) {
+	case CodeEmpty:
+		return "PDF 文件为空，请重新选择文件"
+	case CodeTooLarge:
+		return "PDF 文件超过大小限制，请压缩后重试"
+	case CodeNotPDF:
+		return "文件不是有效的 PDF 文档，请确认文件格式"
+	case CodePasswordRequired:
+		return "该 PDF 已设置打开密码，请先解除密码后再上传"
+	case CodeUnreadable, CodeRepairFailed:
+		return "PDF 文件结构损坏且无法自动修复，请使用阅读器另存为或重新导出 PDF 后重试"
+	default:
+		return "PDF 文件校验失败，请重新导出 PDF 后重试"
+	}
 }
 
 // Validate checks both the PDF envelope and the readable page structure.
@@ -61,16 +100,24 @@ func FailureStage(err error) string {
 // inputs because it accepts HTML/error bodies renamed to .pdf.
 func Validate(data []byte, options Options) (info Info, err error) {
 	stage := "envelope"
+	code := CodeUnreadable
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			info = Info{}
 			err = fmt.Errorf("PDF structure is unreadable: %v", recovered)
+			if code == "" {
+				code = CodeUnreadable
+			}
 		}
 		if err != nil {
-			err = validationError{error: err, stage: stage}
+			var existing validationError
+			if !errors.As(err, &existing) {
+				err = validationError{error: err, stage: stage, code: code}
+			}
 		}
 	}()
 	if len(data) == 0 {
+		code = CodeEmpty
 		return info, fmt.Errorf("PDF is empty")
 	}
 	maxBytes := options.MaxBytes
@@ -78,9 +125,11 @@ func Validate(data []byte, options Options) (info Info, err error) {
 		maxBytes = DefaultMaxBytes
 	}
 	if int64(len(data)) > maxBytes {
+		code = CodeTooLarge
 		return info, fmt.Errorf("PDF exceeds maximum size of %d bytes", maxBytes)
 	}
-	if len(data) < 9 || !bytes.HasPrefix(data, []byte("%PDF-1.")) {
+	if len(data) < 9 || (!bytes.HasPrefix(data, []byte("%PDF-1.")) && !bytes.HasPrefix(data, []byte("%PDF-2."))) {
+		code = CodeNotPDF
 		return info, fmt.Errorf("invalid PDF header")
 	}
 
@@ -89,43 +138,77 @@ func Validate(data []byte, options Options) (info Info, err error) {
 	stage = "structure"
 	reader, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
+		if errors.Is(err, pdf.ErrInvalidPassword) {
+			code = CodePasswordRequired
+		} else {
+			code = CodeUnreadable
+		}
 		return Info{}, fmt.Errorf("PDF structure is unreadable: %w", err)
 	}
 	info.PageCount = reader.NumPage()
 	if info.PageCount <= 0 {
+		code = CodeUnreadable
 		return Info{}, fmt.Errorf("PDF contains no pages")
 	}
 
+	needText := options.RequireText || strings.TrimSpace(options.TextSample) != ""
 	var text strings.Builder
 	for pageIndex := 1; pageIndex <= info.PageCount; pageIndex++ {
 		stage = "page_geometry"
 		page := reader.Page(pageIndex)
 		if page.V.IsNull() {
+			code = CodeUnreadable
 			return Info{}, fmt.Errorf("PDF page %d is unreadable", pageIndex)
 		}
 		pageInfo, pageErr := inspectPage(page, pageIndex-1)
 		if pageErr != nil {
+			code = CodeUnreadable
 			return Info{}, pageErr
 		}
 		info.Pages = append(info.Pages, pageInfo)
 
-		stage = "page_content"
-		pageText, contentErr := page.GetPlainText(nil)
-		if contentErr != nil {
-			return Info{}, fmt.Errorf("PDF page %d content is unreadable: %w", pageIndex, contentErr)
+		if needText {
+			stage = "page_content"
+			pageText, contentErr := page.GetPlainText(nil)
+			if contentErr != nil {
+				code = CodeUnreadable
+				return Info{}, fmt.Errorf("PDF page %d content is unreadable: %w", pageIndex, contentErr)
+			}
+			text.WriteString(pageText)
 		}
-		text.WriteString(pageText)
+	}
+	if !needText {
+		return info, nil
 	}
 	stage = "text_layer"
 	info.Text = strings.TrimSpace(text.String())
 	info.TextChars = len([]rune(info.Text))
 	if options.RequireText && info.TextChars == 0 {
+		code = CodeUnreadable
 		return Info{}, fmt.Errorf("PDF has no readable text layer")
 	}
 	if sample := normalized(options.TextSample); sample != "" && !strings.Contains(normalized(info.Text), sample) {
+		code = CodeUnreadable
 		return Info{}, fmt.Errorf("PDF text layer does not contain the source text sample")
 	}
 	return info, nil
+}
+
+func looksLikePDF(data []byte) bool {
+	trimmed := bytes.TrimLeft(data, "\xef\xbb\xbf \t\r\n")
+	if len(trimmed) < 8 {
+		return false
+	}
+	lowerPrefix := strings.ToLower(string(trimmed[:min(len(trimmed), 16)]))
+	if strings.HasPrefix(lowerPrefix, "<html") ||
+		strings.HasPrefix(lowerPrefix, "<!doctype") ||
+		strings.HasPrefix(lowerPrefix, "<?xml") ||
+		bytes.HasPrefix(trimmed, []byte("PK\x03\x04")) ||
+		trimmed[0] == '{' {
+		return false
+	}
+	head := data[:min(len(data), 1024)]
+	return bytes.Contains(head, []byte("%PDF-1.")) || bytes.Contains(head, []byte("%PDF-2."))
 }
 
 func inspectPage(page pdf.Page, index int) (PageInfo, error) {

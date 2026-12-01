@@ -44,7 +44,7 @@ FROM alpine:3.21
 WORKDIR /app
 
 # Install runtime dependencies
-RUN apk --no-cache add ca-certificates tzdata wget
+RUN apk --no-cache add ca-certificates tzdata wget qpdf
 
 # Set timezone
 ENV TZ=Asia/Shanghai
