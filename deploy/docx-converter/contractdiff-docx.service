@@ -2,7 +2,6 @@
 Description=ContractDiff DOCX conversion service
 
 [Service]
-RuntimeDirectory=contractdiff-docx
 ExecStartPre=/usr/bin/install -d -m 2750 -o 65534 -g nginx /run/contractdiff-docx
 ExecStartPre=/usr/bin/rm -f /run/contractdiff-docx/converter.sock
 ExecStart=/usr/bin/podman run --rm --replace --name contractdiff-docx-converter --pull=never \
@@ -12,6 +11,7 @@ ExecStart=/usr/bin/podman run --rm --replace --name contractdiff-docx-converter 
     --volume=/run/contractdiff-docx:/run/contractdiff-docx:rw \
     localhost/contractdiff-docx-converter:lo26.8.3.1-r1
 ExecStop=/usr/bin/podman stop --ignore --time=8 contractdiff-docx-converter
+ExecStopPost=/usr/bin/rm -f /run/contractdiff-docx/converter.sock
 Restart=on-failure
 RestartSec=2s
 TimeoutStopSec=15s
