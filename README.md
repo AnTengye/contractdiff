@@ -35,8 +35,21 @@ middle.json
 ### PaddleOCR
 仅支持pdf/img格式。
 
-### gotenberg
-支持将docx转换为pdf。详细信息见官网：https://gotenberg.dev/docs/getting-started/introduction
+### DOCX 转 PDF
+
+在转换服务器构建 `deploy/docx-converter/Dockerfile`，镜像标记为 `localhost/contractdiff-docx-converter:lo26.8.3.1-r1`。使用同目录的 systemd 单元启动，并在现有 HTTPS 服务中引入 Nginx location 配置。为该路由单独配置 Basic Auth，在 ContractDiff 的 `config.yaml` 中设置对应地址和凭据。
+
+```yaml
+gotenberg:
+  enabled: true
+  api_url: https://conversion.example.com/contractdiff
+  basic_auth_user: contractdiff
+  basic_auth_password: "<部署凭据>"
+  timeout: 90
+  revision: libreoffice-26.8.3.1-trixie-r1
+```
+
+转换容器通过 Unix Socket 接收 DOCX，每次转换使用独立的 LibreOffice 进程和临时配置。更新 Writer、字体或导出配置时同步更新 `revision`，便于按同一环境重新生成两侧的 PDF。也可用 `gotenberg.api_url` 接入兼容的外部转换服务。
 
 ## 比对
 
