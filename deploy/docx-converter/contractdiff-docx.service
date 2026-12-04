@@ -8,6 +8,7 @@ ExecStartPre=/usr/bin/rm -f /run/contractdiff-docx/converter.sock
 ExecStart=/usr/bin/podman run --rm --replace --name contractdiff-docx-converter --pull=never \
     --network=none --init --read-only --cap-drop=ALL --security-opt=no-new-privileges \
     --memory=1500m --cpus=2 --tmpfs=/tmp:rw,nosuid,nodev,noexec,size=256m,mode=1777 \
+    --health-cmd="/usr/local/bin/docx-converter healthcheck" --health-interval=20s --health-timeout=3s --health-start-period=5s \
     --volume=/run/contractdiff-docx:/run/contractdiff-docx:rw \
     localhost/contractdiff-docx-converter:lo26.8.3.1-r1
 ExecStop=/usr/bin/podman stop --ignore --time=8 contractdiff-docx-converter
